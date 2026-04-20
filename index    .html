@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SmartPanel PRO - Engenharia</title>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<style>
+body{
+font-family:Arial;
+background:linear-gradient(135deg,#0f2027,#203a43,#2c5364);
+color:white;
+text-align:center;
+}
+
+.container{max-width:1100px;margin:auto;}
+.card{background:rgba(255,255,255,0.1);padding:10px;margin:5px;border-radius:10px;}
+input,select{width:100%;padding:10px;border-radius:8px;border:none;margin:5px 0;}
+button{width:100%;padding:12px;margin-top:5px;background:#00c9ff;border:none;border-radius:10px;font-weight:bold;}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;}
+.display{background:rgba(255,255,255,0.1);padding:10px;border-radius:10px;}
+
+.alerta{padding:10px;margin-top:10px;border-radius:10px;font-weight:bold;}
+.estavel{background:#2ecc71;}
+.critico{background:#e74c3c;}
+.regular{background:#f1c40f;color:black;}
+
+.ok{background:#2ecc71;}
+.nok{background:#e74c3c;}
+
+table{width:100%;margin-top:10px;border-collapse:collapse;font-size:11px;}
+td,th{border:1px solid white;padding:4px;}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<h2>⚡ SmartPanel PRO - Engenharia 60Hz</h2>
+
+<div class="card">
+
+<select id="unidadeV">
+<option value="1">Tensão (V)</option>
+<option value="1000">Tensão (kV)</option>
+</select>
+<input type="number" id="tensao" value="220">
+
+<select id="unidadeI">
+<option value="1">Corrente (A)</option>
+<option value="1000">Corrente (kA)</option>
+</select>
+<input type="number" id="corrente" value="50">
+
+<input type="number" id="correnteNominal" value="100">
+<input type="number" id="tempAmb" value="25">
+<input type="number" id="resistencia" value="0.02">
+<input type="number" id="reatancia" value="0.01">
+
+</div>
+
+<button onclick="iniciar()">▶ Iniciar</button>
+<button onclick="pausar()">⏸ Pausar</button>
+<button onclick="gravar()">💾 Gravar</button>
+<button onclick="gerarPDF()">📄 PDF</button>
+
+<div class="grid">
+<div class="display">kW: <span id="kw">0</span></div>
+<div class="display">kVA: <span id="kva">0</span></div>
+<div class="display">kVAr: <span id="kvar">0</span></div>
+
+<div class="display">FP: <span id="fp">0</span></div>
+
+<div class="display">THD: <span id="thd">0</span>%</div>
+
+<div class="display">Temp: <span id="temp">0</span>°C</div>
+
+<div class="display">3ª: <span id="h3">0</span></div>
+<div class="display">5ª: <span id="h5">0</span></div>
+<div class="display">7ª: <span id="h7">0</span></div>
+
+<div class="display">ΔV: <span id="dv">0</span>%</div>
+<div class="display">ΔT: <span id="dtemp">0</span>°C</div>
+<div class="display">60 Hz</div>
+</div>
+
+<div id="status" class="alerta estavel">Sistema em operação</div>
+
+<canvas id="grafico"></canvas>
+
+<table>
+<thead>
+<tr>
+<th>Hora</th>
+<th>kW</th>
+<th>kVA</th>
+<th>kVAr</th>
+<th>FP</th>
+<th>THD</th>
+<th>H3</th>
+<th>H5</th>
+<th>H7</th>
+<th>ΔV%</th>
+<th>ΔT</th>
+</tr>
+</thead>
+<tbody id="tabela"></tbody>
+</table>
+
+</div>
+
+<script>
+
+let grafico=null;
+let intervalo=null;
+let dados=[];
+
+function f(v){
+return Number(v).toFixed(2).replace('.',',');
+}
+
+function gerarHarmonica(){
+return Math.random()<0.9 ? Math.random()*4.5 : 5+Math.random()*2;
+}
+
+// ONDA SENOIDAL
+function gerarSenoide(){
+let senoide=[];
+for(let i=0;i<50;i++){
+let t=i/50;
+senoide.push(Math.sin(2*Math.PI*60*t));
+}
+return senoide;
+}
+
+// R S T 120°
+function gerarRST(){
+let R=[],S=[],T=[];
+let angulo=2*Math.PI/3;
+
+for(let i=0;i<50;i++){
+let t=i/50;
+R.push(Math.sin(2*Math.PI*60*t));
+S.push(Math.sin(2*Math.PI*60*t-angulo));
+T.push(Math.sin(2*Math.PI*60*t-2*angulo));
+}
+return {R,S,T};
+}
+
+function iniciar(){
+
+if(intervalo) return;
+
+if(grafico) grafico.destroy();
+
+grafico=new Chart(document.getElementById("grafico"),{
+type:'line',
+data:{
+labels:[],
+datasets:[
+{label:'kW',data:[]},
+{label:'kVA',data:[]},
+{label:'kVAr',data:[]},
+{label:'THD %',data:[]},
+{label:'Senoide 60Hz',data:gerarSenoide()},
+{label:'Fase R',data:[],borderColor:'red'},
+{label:'Fase S',data:[],borderColor:'green'},
+{label:'Fase T',data:[],borderColor:'blue'}
+]
+}
+});
+
+intervalo=setInterval(loop,1000);
+
+status.innerHTML="Sistema em operação";
+status.className="alerta estavel";
+}
+
+function pausar(){
+clearInterval(intervalo);
+intervalo=null;
+status.innerHTML="Sistema pausado";
+status.className="alerta";
+}
+
+function loop(){
+
+let V=(parseFloat(tensao.value)||0)*(parseFloat(unidadeV.value)||1);
+let I=(parseFloat(corrente.value)||0)*(parseFloat(unidadeI.value)||1);
+
+let Inom=parseFloat(correnteNominal.value)||100;
+let Tamb=parseFloat(tempAmb.value)||25;
+let R=parseFloat(resistencia.value)||0;
+let X=parseFloat(reatancia.value)||0;
+
+let fpVal=0.90+Math.random()*0.02;
+let senfi=Math.sqrt(1-fpVal*fpVal);
+
+let h3v=gerarHarmonica();
+let h5v=gerarHarmonica();
+let h7v=gerarHarmonica();
+
+let thdVal=Math.sqrt(h3v*h3v+h5v*h5v+h7v*h7v);
+
+let S=Math.sqrt(3)*V*I;
+let P=S*fpVal;
+let Q=Math.sqrt(Math.max(0,(S*S-P*P)));
+
+let kW=P/1000;
+let kVA=S/1000;
+let kVAr=Q/1000;
+
+let dvVal=V>0?(Math.sqrt(3)*I*(R*fpVal+X*senfi)/V)*100:0;
+
+let fator=Math.min(I/Inom,1.2);
+let T=Tamb+(fator*fator)*40;
+let dT=T-Tamb;
+
+// STATUS
+let statusTxt="";
+let statusClasse="";
+
+if(thdVal>5 || fpVal<0.90){
+statusTxt="CRÍTICO";
+statusClasse="critico";
+}else{
+statusTxt="ESTÁVEL";
+statusClasse="estavel";
+}
+
+status.innerHTML="Status: "+statusTxt;
+status.className="alerta "+statusClasse;
+
+// ===== CORES HARMÔNICAS =====
+function cor(valor){
+return valor>5 ? "color:red;font-weight:bold" : "color:#2ecc71;font-weight:bold";
+}
+
+// DISPLAY
+kw.innerHTML=f(kW);
+kva.innerHTML=f(kVA);
+kvar.innerHTML=f(kVAr);
+fp.innerHTML=f(fpVal);
+
+thd.innerHTML=`<span style="${cor(thdVal)}">${f(thdVal)}</span>`;
+
+temp.innerHTML=f(T);
+dtemp.innerHTML=f(dT);
+
+h3.innerHTML=`<span style="${cor(h3v)}">${f(h3v)}</span>`;
+h5.innerHTML=`<span style="${cor(h5v)}">${f(h5v)}</span>`;
+h7.innerHTML=`<span style="${cor(h7v)}">${f(h7v)}</span>`;
+
+dv.innerHTML=f(dvVal);
+
+// tabela
+let hora=new Date().toLocaleTimeString();
+
+dados.push([hora,kW,kVA,kVAr,fpVal,thdVal]);
+
+tabela.innerHTML+=`
+<tr>
+<td>${hora}</td>
+<td>${f(kW)}</td>
+<td>${f(kVA)}</td>
+<td>${f(kVAr)}</td>
+<td>${f(fpVal)}</td>
+<td style="${cor(thdVal)}">${f(thdVal)}</td>
+<td style="${cor(h3v)}">${f(h3v)}</td>
+<td style="${cor(h5v)}">${f(h5v)}</td>
+<td style="${cor(h7v)}">${f(h7v)}</td>
+<td>${f(dvVal)}</td>
+<td>${f(dT)}</td>
+</tr>`;
+
+// gráfico
+grafico.data.labels.push(hora);
+grafico.data.datasets[0].data.push(kW);
+grafico.data.datasets[1].data.push(kVA);
+grafico.data.datasets[2].data.push(kVAr);
+grafico.data.datasets[3].data.push(thdVal);
+
+// R S T dinâmico
+let rst=gerarRST();
+grafico.data.datasets[5].data=rst.R;
+grafico.data.datasets[6].data=rst.S;
+grafico.data.datasets[7].data=rst.T;
+
+grafico.update();
+
+}
+
+function gravar(){
+localStorage.setItem("smartpanel",JSON.stringify(dados));
+alert("Dados gravados com sucesso!");
+}
+
+function gerarPDF(){
+const {jsPDF}=window.jspdf;
+let doc=new jsPDF();
+
+doc.text("Relatório Técnico SmartPanel",10,10);
+
+let y=20;
+dados.forEach(l=>{
+doc.text(l.join(" | "),10,y);
+y+=8;
+if(y>280){doc.addPage();y=20;}
+});
+
+doc.save("relatorio_smartpanel.pdf");
+}
+
+</script>
+
+</body>
+</html>
